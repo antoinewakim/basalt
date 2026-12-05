@@ -24,8 +24,19 @@ powershell -NoProfile -File tools\ada-gpu-check.ps1 -- bin\basalt.exe serve --co
 
 `tools/ada-gpu-check.ps1` refuses (exit 77) when a serving engine is still running - `strata`, `strata-vision`,
 `llama-server`, `llama-swap`, `vllm`, `ollama`, `basalt`, `ninfer` - or when free VRAM is under 20 GB, free RAM under
-40 GiB, or commit headroom under 30 GiB. It prints what it measured, so a refusal is a fact and not a hunch. Change
-the four thresholds at the top for a different box.
+40 GiB, or commit headroom under 30 GiB. It prints every number it used, including each engine's pid, start time and
+footprint, so "did I really stop it" and "what is holding memory" have answers. Change the four thresholds at the top
+for a different box. `-Convert` is the mode for `convert.py`: same process and memory checks, **no VRAM requirement**,
+because the converter runs kernels on no card at all. `-Report` measures and refuses nothing.
+
+One incident worth writing down. At 11:29, seconds after a 22.5 GiB engine had been closed, the guard printed
+`card: -6 MiB VRAM free of 50 MiB` and refused a conversion - `nvidia-smi` had answered `used 56, total 50` for a
+24564 MiB card, which is what it says while the driver is still handing back a dead process's allocations. The
+refusal was right to be suspicious and wrong about the numbers, and `-Convert` did not exist yet, so it looked like the
+guard claiming memory was held when it was not. Now an answer the card cannot have is named as such, and the
+conversion is not asked about VRAM. Two practical rules come out of it: **give the driver ten seconds after closing an
+engine**, and **check that the engine really exited** - closing a window and stopping `strata.exe` are not the same
+thing.
 
 CPU-only work - building, reading code, editing kernels, `cmake --build`, the `-L cpu` tests - never touches the card
 and needs none of this.

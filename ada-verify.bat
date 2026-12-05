@@ -16,6 +16,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\ada-gpu-check.p
 if errorlevel 1 (
   echo.
   echo Stopped. The guard says what is still holding the card or the memory. Nothing was run.
+  echo If you just closed a serving engine, wait ten seconds and run this again - the driver hands the card back slowly.
   exit /b 1
 )
 

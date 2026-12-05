@@ -31,11 +31,13 @@ cd /d "%ROOT%"
 
 echo === 0/2  is the machine actually free? ===
 rem The converter maps every GGUF shard and quantizes: tens of GiB of memory. It is the step that, run beside a live
-rem serving engine, went over the Windows commit limit. The same guard ada-verify.bat uses decides it.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\ada-gpu-check.ps1"
+rem serving engine, went over the Windows commit limit. -Convert asks about memory, not about VRAM: the converter
+rem touches no kernel. To keep a copy of everything it prints: ada-convert-fn.bat > logs\ada-convert\convert.log 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\ada-gpu-check.ps1" -Convert
 if errorlevel 1 (
   echo.
   echo Stopped. The guard says what is still holding the memory. Nothing was read or written.
+  echo If you just closed a serving engine, wait ten seconds and run this again - the driver hands the card back slowly.
   exit /b 1
 )
 
