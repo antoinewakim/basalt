@@ -140,3 +140,32 @@ One oddity kept rather than smoothed over: `mtp: draft head over 106568 tokens` 
 106056 ids (40282 base + 65774 added, matching `draft head tiers` exactly). 106568 is 106056 + 512, and the same log
 line reports `draft head context rows: 512` - a padded row count rather than a vocabulary mismatch. Noted, not chased.
 
+## Run 4 — the bisect: not RAM, not the window width
+
+`basalt-probe` and a bench with drafting off (`--spec 0`, a documented value) both stalled at the same place:
+
+```
+basalt-probe: PCIe probe: 26.8 GB/s host->device -> pcie_frac 0.55 (default 0.55)
+basalt-probe: adaptive tier at the given swap count: PROBE end adapt every=1 swaps=96 decay=0.850 moved=0 kept=0 ms=299
+basalt-probe: error: conv: ERR verify: timed out at layer 2 (entries: VRAM 61, peer 0, CPU 19) ...
+basalt serve: RAM 14.17 GiB free        serve: 566 MiB of VRAM free with everything loaded        (probe)
+basalt serve: error: verify: timed out at layer 2 (entries: VRAM 5, peer 0, CPU 5) ...           (--spec 0)
+```
+
+That removes the two explanations the load lines suggested. The probe run had **14.17 GiB of host RAM free** and no
+`RAM guard` line at all, and the `--spec 0` run asked for a **one-token window** with a plan of 5 VRAM and 5 CPU
+entries - ten routed experts, which is the model's `expert_used_count` - and still never published layer 2's ring. So
+it is not host-memory starvation and not the width of the verify window; it is the decode path at that layer, every
+time, with the graphs captured cleanly (`captured the 1..8-token window, upload no error, sync no error`) and the PCIe
+link measured at its expected 26.8 GB/s.
+
+What is left, in the order the CLI's own diagnostics will separate them. The engine log's first lines say
+`experts IQ2_XS/IQ4_NL, layers 2-2: decode device-planned tail + grouped kernels, prefill MMQ, **CPU tier dot**`, and
+the pack's geometry puts the PLE at layer **1** (`qwen4exp.ple.layers: [1]`) with the stall at layer **2** - the layer
+that consumes what layer 1's n-gram reads produce. `--ple-io` defaults to `direct`: 4 KiB SSD reads with up to 256 of
+them in flight and the table kept out of the engine's memory. So the ladder is `--no-pool` (the GPU-only floor: no CPU
+expert pool), then `--no-pool --no-capture --stage-timing` (layers run directly rather than as graphs), then
+`--gpu-stages` (time each layer's three graphs and print), then `--ple-io ram` (the n-gram table locked in RAM instead
+of read from the file). Each one is a documented measurement flag, and between them they separate the CPU expert pool,
+graph replay, and the PLE table reads without changing anything the engine actually runs on.
+
