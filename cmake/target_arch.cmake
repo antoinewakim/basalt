@@ -31,11 +31,15 @@ foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
   endif()
   set(BASALT_CUDA_CC ${_base})
 endforeach()
-# the architecture of the targets that use the FP4 / block-scaled tensor-core instructions. 12.0 and 12.1 have an
-# "a" variant carrying those instructions; 8.9 has none, so on an Ada build those targets compile plain sm_89 and
-# their kernels take the integer fallbacks instead (see docs/ada/port-notes.md).
+# the architecture of the targets that use the FP4 / block-scaled tensor-core instructions: prefill_fp4,
+# prefill_fp8, prefill_mxfp8, prefill_q8, window_gemm and their parity programs. Those instructions exist only on
+# 12.0 and 12.1, so these libraries compile for the "a" variant of a Blackwell capability in every build - an Ada
+# build compiles them unchanged and must never launch them, which is what the runtime predicates
+# (fp4_tensor_cores, tc_bulk_ok, hc_fused_supported, pdl_kernel_ok) are for. Building them for sm_89 instead is not
+# a fallback: the instructions simply do not exist there, and ptxas stops at cvt.e2m1x2.f32, cvt.bf16x2.e4m3x2,
+# cp.async.bulk and mma with block scale.
 if(BASALT_CUDA_CC STREQUAL "89")
-  set(BASALT_CUDA_ARCH_A "89-real")
+  set(BASALT_CUDA_ARCH_A "120a-real")
 else()
   set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}a-real")
 endif()
