@@ -64,9 +64,16 @@ find_package(CUDAToolkit REQUIRED)
 # Main kernels (NVFP4 tensor cores, TMA, Blackwell instructions) compile for sm_120 only.
 # When PEER_ADA is enabled, peer kernels (Q8_1/Q2_0 expert rows, standard CUDA) additionally compile
 # for sm_89 (Ada) so a non-Blackwell card can serve as the expert tier.
-# cmake/target_arch.cmake has checked CMAKE_CUDA_ARCHITECTURES: one capability, 12.0 or 12.1 (BASALT_CUDA_CC).
+# cmake/target_arch.cmake has checked CMAKE_CUDA_ARCHITECTURES: one capability, 12.0, 12.1, or 8.9 in this fork
+# (BASALT_CUDA_CC), where an 8.9 build is an Ada main card rather than a peer.
 if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
   message(FATAL_ERROR "CUDA ${CMAKE_CUDA_COMPILER_VERSION}: basalt needs CUDA 13.0 or newer")
+endif()
+# An Ada build already compiles every kernel for sm_89, so the peer-arch block below would only add duplicate
+# Ada cubins to files that are Ada already. It is a Blackwell-build option; on 8.9 it does nothing and is dropped.
+if(BASALT_CUDA_CC STREQUAL "89" AND PEER_ADA)
+  message(STATUS "basalt: PEER_ADA has no effect on an sm_89 build (every kernel is already Ada); turning it off")
+  set(PEER_ADA OFF)
 endif()
 message(STATUS "basalt: CUDA arch ${CMAKE_CUDA_ARCHITECTURES}")
 set(_gpu_runtime_target CUDA::cudart)

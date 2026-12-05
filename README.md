@@ -1,5 +1,11 @@
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png"><img src="assets/basalt-lockup-light.png" alt="Basalt" width="480"></picture></p>
 
+> **This is a fork targeting NVIDIA Ada Lovelace (sm_89, RTX 40-series).** Upstream Basalt is Blackwell-only and
+> accepts an Ada card solely as a peer expert tier; this fork makes the 4090 the main card. Build it with
+> `ada_build.bat` (Windows) or `-DCMAKE_CUDA_ARCHITECTURES=89`, and read
+> [docs/ada/port-notes.md](docs/ada/port-notes.md) for what sm_89 lacks, how each fallback is chosen, and what is
+> still unmeasured. Upstream lives at [jesdga95/basalt](https://github.com/jesdga95/basalt).
+
 Basalt is a local inference engine for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4** and **GLM-5.3-Flash**. It runs
 on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the DGX Spark (GB10, Arm64), with what does not fit in VRAM
 (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basalt.jgulfo.com](https://basalt.jgulfo.com).
