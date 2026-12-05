@@ -57,5 +57,20 @@ hashes), and `prefill_mmq_mxfp4_test` (MXFP4 experts read through the integer MM
 Blackwell's). Those two 4090 hashes are the same values the published Ada ports record for the same kernels, which is
 why they are treated as Ada's expected bits.
 
-**Still unexplained:** `dm_table_put_parity` (one table entry differs from a plain span copy).
+**`dm_table_put_parity` is the pageable-copy race `core/device_copy.hpp` describes, not an Ada difference.** Run 1
+said `span copy, 1 changes: 1 entries differ (first 11243: 0000000000000000 vs 6527b5f50bb5e800)`; the rerun twenty
+minutes later, same seed and same binary, said `IDENTICAL`. What differed is a plain `cudaMemcpyAsync`, no kernel is
+involved. The test fills its two device tables with a pageable host-to-device copy on the **default** stream, then does
+all its work on `cudaStreamNonBlocking` streams, which the default stream orders with nothing. `cudaMemcpy` from
+pageable memory returns once the bytes are staged - the DMA to the destination may still be in flight - so the
+192 KB init copy can land *after* an 8-byte span copy and put the entry's older value back. `device_copy`'s comment
+names this exact sequence for an integrated GPU and cures it with `cudaStreamSynchronize(nullptr)`, which it skips on a
+discrete card because upstream "has been seen to notice" nothing; run 1 ran while a serving engine was still on the
+card, and a card busy with someone else's work is when a staged copy takes longest. Read it as: the check is flaky on
+Windows when the card is shared, and the guard in `ada-verify.bat` is what makes it meaningful. If it fails again with
+the card to itself, the fix is to give the test's own init copy a pinned source on stream `s`.
+
+Worth knowing, because the engine has the same shape: `core/expert_cache.cpp` puts an expert blob with `device_copy`
+from pageable memory and then launches on non-blocking streams. On a discrete card upstream accepts that; it is one
+more reason not to run the suite beside another engine.
 

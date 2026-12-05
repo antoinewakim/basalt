@@ -29,6 +29,16 @@ if not exist "%PY%" (
 if not exist "%ROOT%models" mkdir "%ROOT%models"
 cd /d "%ROOT%"
 
+echo === 0/2  is the machine actually free? ===
+rem The converter maps every GGUF shard and quantizes: tens of GiB of memory. It is the step that, run beside a live
+rem serving engine, went over the Windows commit limit. The same guard ada-verify.bat uses decides it.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\ada-gpu-check.ps1"
+if errorlevel 1 (
+  echo.
+  echo Stopped. The guard says what is still holding the memory. Nothing was read or written.
+  exit /b 1
+)
+
 echo === 1/2  the MTP drafter's BF16 tensors (HTTP range reads of the checkpoint, resumable) ===
 "%PY%" tools\convert\mtp_fetch.py fetch --out models\hf\mtp-bf16
 if errorlevel 1 (
