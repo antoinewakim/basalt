@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Qwen3.8-FN-GSQ-RCO-IQ3_XXS.basalt",
+      "gpu": "0",
+      "kv": "int8",
+      "max-context": 262144,
+      "spec": 3,
+      "vision": "dynamic"
+    }
+  ],
+  "engine": {
+    "expert-cache": "auto",
+    "prefill": "auto",
+    "resident-experts": true,
+    "vram-reserve-mib": 1536,
+    "rope-scaling": "yarn",
+    "rope-scale": 2
+  },
+  "server": { "port": 8081 }
+}
