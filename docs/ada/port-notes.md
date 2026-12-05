@@ -66,15 +66,18 @@ compiled kernel needs to compile for 8.9.
 
 ## Status
 
+See [build-log.md](build-log.md) for the run-by-run numbers and the per-file plan for what is left.
+
 | Step | State |
 | --- | --- |
-| CMake and the card checks accept sm_89 as the main card | done (this commit) |
-| Windows build helper `ada_build.bat` | done |
-| Configure and compile for 89 on a 4090 | not run yet |
-| Per-kernel sm_89 fallbacks and parity tests on the card | not run yet |
+| CMake and the card checks accept sm_89 as the main card | done |
+| Windows build helper `ada_build.bat` | done, proven on Windows 11 with CUDA 13.5.37 and MSVC 19.44 |
+| Configure for 89 with all nine models | done |
+| Compile for 89 | **1192 of 1199 targets build.** 7 files left, all of them the sm_90 block-cluster machinery |
+| Per-kernel sm_89 fallbacks and their parity tests on the card | not run yet |
 | End-to-end pack run, quality gate (PPL / KLD / top-1), speed | not measured |
 
-Treat this fork as a build target that compiles once the kernel fallbacks land, not as a working engine yet.
+Treat this fork as a build target that is close to compiling, not as a working engine yet.
 
 ## Prior art worth reading before you fix a kernel
 
