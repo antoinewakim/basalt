@@ -42,12 +42,10 @@ if exist "%FN_PACK%" (
 )
 
 echo === 3/5  GPU test suite ===
-rem tools/ada-skip-tests.txt is the list: tests whose kernels exist only as sm_120a cubins in this build (the window
-rem GEMM, prefill_fp4, fp8_gemm, moe_mxfp8, narrow_bf16, the dense KV k8v5 prepare, the KDA / MLA / idx set) and the
-rem NVFP4-grouped and Inkling fast paths Ada cannot run the Blackwell way. Asking an Ada card to launch them answers
-rem "no kernel image is available", which is a fact about the card and not a result to read. A file rather than a
-rem -E regex: cmd reads the | of an alternation as a pipe, in a batch file, even inside quotes.
-ctest --test-dir build-ada -L gpu --exclude-from-file "%ROOT%tools\ada-skip-tests.txt" --output-on-failure --timeout 900 > "%LOGS%\ctest.log" 2>&1
+rem Nothing is excluded here: in an 8.9 build CMakeLists.txt reads tools/ada-skip-tests.txt and marks those tests
+rem DISABLED, the way cmake/arm64.cmake marks the x86-kernel tests disabled on Arm64. ctest reports them as Skipped,
+rem so this is the same command upstream's own documentation gives.
+ctest --test-dir build-ada -L gpu --output-on-failure --timeout 900 > "%LOGS%\ctest.log" 2>&1
 echo tests done (exit %ERRORLEVEL%) - %LOGS%\ctest.log
 
 echo === 4/5  bench the pack: this loads it end to end and measures it ===

@@ -54,14 +54,16 @@ decide when it is free. Stop the serving engine, run it, start the engine again,
 
 It refuses to start anything unless `tools/ada-gpu-check.ps1` says the card and the memory are free.
 
-**Excluded on purpose** - `tools/ada-skip-tests.txt`, read by `ada-verify.bat` through ctest's `--exclude-from-file`:
-`kda_*`, `kpool_parity`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`, `head_transpose_parity`,
-`expert_sum_parity`, `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`, `fp8_gemm_test`,
-`e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`,
+**Excluded on purpose** - `tools/ada-skip-tests.txt`, read by `CMakeLists.txt`, which marks all 26 `DISABLED ON` when
+`BASALT_CUDA_CC` is 89: `kda_*`, `kpool_parity`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`,
+`head_transpose_parity`, `expert_sum_parity`, `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`,
+`fp8_gemm_test`, `e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`,
 `narrow_bf16_parity`, `gemma4_kernels_parity`, `inkling2_dflash2_parity`, `inkling2_prompt_parity`,
-`dec_moe_parity_nvfp4`, `dense_kv_k8v5_parity`, `hc_fused_parity` - 26 names. All of them launch cubins this build
-compiles for `sm_120a` only, which answers "no kernel image is available for execution on the device". On this box the
-label `gpu` holds 203 tests, so the suite `ada-verify.bat` runs is 177.
+`dec_moe_parity_nvfp4`, `dense_kv_k8v5_parity`, `hc_fused_parity`. All of them launch cubins this build compiles for
+`sm_120a` only, which answers "no kernel image is available for execution on the device". Disabling them at configure
+time is how `cmake/arm64.cmake` handles the tests of the x86 kernels on Arm64, so `ctest -L gpu` on an Ada build needs
+no wrapper and no exclusion flag: it lists 203, runs 177, and reports 26 as Skipped - plus the 19 that skip
+themselves at run time through upstream's own `SKIP_RETURN_CODE 77`.
 
 It is a file rather than `-E 'a|b|c'` because of a batch-file trap worth recording: `cmd` reads `|` as a pipe even
 inside `set "SKIP=a|b"`, and `set SKIP=a^|b` fails the same way, so the old line died with

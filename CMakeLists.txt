@@ -2693,3 +2693,20 @@ if(BUILD_TESTING)
     basalt_cpu_test(NAME direct_file_async_test COMMAND direct_file_async_test)
   endif()
 endif()
+
+# An Ada build compiles the Blackwell-instruction targets for sm_120a - it must: ptxas stops at cvt.e2m1x2.f32,
+# cvt.bf16x2.e4m3x2, cp.async.bulk and mma with block scale on 8.9 - and no Ada card can run those cubins, so the
+# programs that launch them answer "no kernel image is available for execution on the device". That is a fact about
+# the card, not a result to read. They are disabled here the way cmake/arm64.cmake disables the tests of the x86
+# kernels on Arm64, from the one list this fork keeps: tools/ada-skip-tests.txt. A plain `ctest -L gpu` on an 8.9
+# build is then the whole suite an Ada card can answer, with no wrapper and no exclusion flag.
+if(BASALT_CUDA_CC STREQUAL "89")
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/tools/ada-skip-tests.txt" _ada_disabled_tests)
+  foreach(_t IN LISTS _ada_disabled_tests)
+    if(TEST ${_t})
+      set_tests_properties(${_t} PROPERTIES DISABLED ON)
+    else()
+      message(WARNING "tools/ada-skip-tests.txt names ${_t}, which this build registers no test by that name for")
+    endif()
+  endforeach()
+endif()
