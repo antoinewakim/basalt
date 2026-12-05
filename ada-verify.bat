@@ -42,11 +42,12 @@ if exist "%FN_PACK%" (
 )
 
 echo === 3/5  GPU test suite ===
-rem Excluded on purpose: tests of cubins this build compiles for sm_120a only (window_gemm, prefill_fp4, fp8_gemm,
-rem moe_mxfp8, narrow_bf16, the dense KV k8v5 prepare, and the sm_120-only KDA / MLA / idx kernels). Asking an Ada
-rem card to run them answers "no kernel image is available", which is a fact about the card and not a bug to read.
-set SKIP=kda_parity|kda_front_parity|kda_norm_parity|kpool_parity|idx_score_parity|idx_select_parity|mla_sparse_parity|cell_expand_parity|head_transpose_parity|expert_sum_parity|window_gemm_parity|q8_wide_window_test|moe_ffn_parity|fp8_gemm_test|e4m3_producers_test|bf16_chunk_test|moe_mxfp8_test|fp4_dense_tma_test|prefill_fp4_test|narrow_bf16_parity|gemma4_kernels_parity|inkling2_dflash2_parity|inkling2_prompt_parity|dec_moe_parity_nvfp4|dense_kv_k8v5_parity|hc_fused_parity
-ctest --test-dir build-ada -L gpu -E "%SKIP%" --output-on-failure --timeout 900 > "%LOGS%\ctest.log" 2>&1
+rem tools/ada-skip-tests.txt is the list: tests whose kernels exist only as sm_120a cubins in this build (the window
+rem GEMM, prefill_fp4, fp8_gemm, moe_mxfp8, narrow_bf16, the dense KV k8v5 prepare, the KDA / MLA / idx set) and the
+rem NVFP4-grouped and Inkling fast paths Ada cannot run the Blackwell way. Asking an Ada card to launch them answers
+rem "no kernel image is available", which is a fact about the card and not a result to read. A file rather than a
+rem -E regex: cmd reads the | of an alternation as a pipe, in a batch file, even inside quotes.
+ctest --test-dir build-ada -L gpu --exclude-from-file "%ROOT%tools\ada-skip-tests.txt" --output-on-failure --timeout 900 > "%LOGS%\ctest.log" 2>&1
 echo tests done (exit %ERRORLEVEL%) - %LOGS%\ctest.log
 
 echo === 4/5  bench the pack: this loads it end to end and measures it ===

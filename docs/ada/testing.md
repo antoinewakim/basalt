@@ -54,12 +54,21 @@ decide when it is free. Stop the serving engine, run it, start the engine again,
 
 It refuses to start anything unless `tools/ada-gpu-check.ps1` says the card and the memory are free.
 
-**Excluded on purpose** (they ask an Ada card to run cubins compiled for `sm_120a`, which answers "no kernel image is
-available for execution on the device"): `kda_*`, `kpool_parity`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`,
-`head_transpose_parity`, `expert_sum_parity`, `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`,
-`fp8_gemm_test`, `e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`,
+**Excluded on purpose** - `tools/ada-skip-tests.txt`, read by `ada-verify.bat` through ctest's `--exclude-from-file`:
+`kda_*`, `kpool_parity`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`, `head_transpose_parity`,
+`expert_sum_parity`, `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`, `fp8_gemm_test`,
+`e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`,
 `narrow_bf16_parity`, `gemma4_kernels_parity`, `inkling2_dflash2_parity`, `inkling2_prompt_parity`,
-`dec_moe_parity_nvfp4`, `dense_kv_k8v5_parity`, `hc_fused_parity`.
+`dec_moe_parity_nvfp4`, `dense_kv_k8v5_parity`, `hc_fused_parity` - 26 names. All of them launch cubins this build
+compiles for `sm_120a` only, which answers "no kernel image is available for execution on the device". On this box the
+label `gpu` holds 203 tests, so the suite `ada-verify.bat` runs is 177.
+
+It is a file rather than `-E 'a|b|c'` because of a batch-file trap worth recording: `cmd` reads `|` as a pipe even
+inside `set "SKIP=a|b"`, and `set SKIP=a^|b` fails the same way, so the old line died with
+`'kda_front_parity' is not recognized as an internal or external command` before ctest ever started. Carets that do
+parse (`set "SKIP=a^|b"`) store the carets *in the value*, which turns the regex into `kda_parity^|...` and excludes
+exactly one test. Note also that ctest resolves a relative `--exclude-from-file` against `--test-dir`, not the current
+directory: pass it an absolute path.
 
 **Known failures that are expected answers rather than bugs**, until the frozen hashes carry a per-capability value:
 `ds41_router_parity` (Ada gives `f4ec7c76f483174c`, the test wants Blackwell's `3634b0999cf64e2a`),
