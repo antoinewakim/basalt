@@ -11,6 +11,7 @@
 #include "basalt/kernels/kv_fp4.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
+#include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: the fused window kernel is a cluster kernel
 #include "basalt/log.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
 #include "window_plan.hpp"
@@ -1463,6 +1464,7 @@ struct FusedSmem {
     float pacc[kGroup][kHeadDim];
 };
 
+#if BASALT_CUDA_CC >= 120
 template <bool FP8, bool INT8, int ROWS, bool NVFP4 = false>
 __global__ void __cluster_dims__(1, 1, kClusterSplits) __launch_bounds__(kWarps * 32) attn_fused_kernel(AttnPrep pa, AttnArgs a) {
     namespace cg = cooperative_groups;
@@ -1780,6 +1782,7 @@ __global__ void __cluster_dims__(1, 1, kClusterSplits) __launch_bounds__(kWarps 
     // are complete, their values are in the stores above
     asm volatile("barrier.cluster.arrive.relaxed.aligned;\n\tbarrier.cluster.wait.aligned;" ::: "memory");
 }
+#endif  // BASALT_CUDA_CC >= 120
 
 int launch_splits(int64_t max_keys, int slices) {
     return (int) std::min<int64_t>(slices, std::max<int64_t>(kWindowMmaSplits, (max_keys + 63) / 64));
@@ -2304,12 +2307,22 @@ void attention_decode_int8_test_set_slices(int slices) {
 void attention_window(const AttnPrep& pa, const AttnArgs& a, int rows, int64_t max_keys, void* scratch, void* stream) {
     if (rows <= 0) return;
     const int fused_splits = (int) std::max<int64_t>(1, (max_keys + kUnit - 1) / kUnit);
-    if (!a.int8 || rows > kFusedRows || fused_splits > kClusterSplits || a.q8 == nullptr || a.seg.at.n > 0 ||
+    // The fused window kernel is a cluster of kClusterSplits blocks per (row, key/value head) merging their slices
+    // through distributed shared memory. Below sm_90 the window takes the decode path instead - attn_split_kernel
+    // and attn_combine_kernel, upstream's cluster-free form of the same scores - so this card runs Inkling 2's
+    // sliding window without the fused one-launch version of it.
+#if BASALT_CUDA_CC >= 120
+    constexpr bool fused_ok = true;
+#else
+    constexpr bool fused_ok = false;
+#endif
+    if (!fused_ok || !a.int8 || rows > kFusedRows || fused_splits > kClusterSplits || a.q8 == nullptr || a.seg.at.n > 0 ||
         a.seg.at_d != nullptr || mma_decode(a, rows, max_keys)) {
         decode_prepare(pa, rows, stream);
         attention_decode(a, rows, max_keys, scratch, nullptr, stream);
         return;
     }
+#if BASALT_CUDA_CC >= 120
     // 1-2 rows, a block an SM: each block asks for more than half of an SM's shared memory (it uses sizeof(FusedSmem)), so
     // a cluster's blocks spread over as many SMs instead of sharing them two by two through the preparation and the tile,
     // while the products' small blocks still fit beside one; 3 rows, two blocks an SM, so the 3 x 8 x 8 blocks take one wave
@@ -2345,6 +2358,7 @@ void attention_window(const AttnPrep& pa, const AttnArgs& a, int rows, int64_t m
         else bk::launch_pdl(attn_fused_kernel<false, false, 3>, grid, dim3(kWarps * 32), sizeof(FusedSmem<3>), s, pa, a);
     }
     check("attention_window");
+#endif  // BASALT_CUDA_CC >= 120
 }
 
 }  // namespace basalt::models::inkling2

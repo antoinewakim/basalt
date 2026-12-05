@@ -14,6 +14,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
+#include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: which build has the sm_90 cluster machinery
 
 #include <cooperative_groups.h>
 #include <cuda_fp16.h>
@@ -199,9 +200,12 @@ __device__ __forceinline__ void rec_sync() {
     else __syncthreads();
 }
 
-// Below sm_90 (a peer-tier build for an older card) the cluster machinery does not exist: only the SPLIT
-// instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+// Below sm_90 (an Ada build, or a peer-tier build for an older card) the cluster machinery does not exist: only the
+// SPLIT instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.  The
+// decision comes from BASALT_CUDA_CC, the compute capability CMake built the whole tree for, and not from
+// __CUDA_ARCH__: the host pass has no __CUDA_ARCH__ at all, and a host pass that assumed clusters existed left the
+// launchers at the bottom of this file naming kernels the device pass had compiled out.
+#if BASALT_CUDA_CC < 120
 #define DM_REC_NO_CLUSTERS 1
 using DmRecClusterPtr = void*;
 #else
@@ -560,6 +564,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     cg::cluster_group cl = cg::this_cluster();
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
+#endif  // !DM_REC_NO_CLUSTERS
 
 // rec_split_kernel over a segmented window (rec_seg_kernel's rows), without clusters (a cluster launch keeps at most two
 // blocks on an SM whatever its size, too few for two segments' heads in one wave), the gates from dec_gdn_gates (every
@@ -593,7 +598,6 @@ __global__ void __launch_bounds__(128) gates_kernel(const DecRecArgs a, int n_to
     ab_pair<NJ>(a, wab, t, lane, dt, sa, al, be);
     if (lane == 0) { gates[(size_t) t * a.h_v + gh] = al; gates[((size_t) n_tok + t) * a.h_v + gh] = be; }
 }
-#endif  // !DM_REC_NO_CLUSTERS
 
 // one warp per (token, value head): the head's four 32-value sums of squares in rank order, then norm_q8 per rank
 __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T) {
@@ -639,12 +643,23 @@ static void by_width(int n_embd, int max_t, L launch) {
     else if (n_embd == 2048) by_rows<K, 8>(max_t, launch);
     else by_rows<K, 10>(max_t, launch);
 }
+#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
-template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
+#endif
+template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SplitSegK { static constexpr auto f = rec_split_seg_kernel<MAXT, NJ>; };
 
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
+#if DM_REC_NO_CLUSTERS
+    // Four blocks a value head, sharing the head's norm partials and the gate hand-off through distributed shared
+    // memory: the cluster IS this kernel. Below sm_90 the recurrence runs as dec_gdn_rec_split and dec_gdn_rec_norm,
+    // or as the separate kernels (dec_gdnf_mode() answers 0 there), and never reaches this launch.
+    (void) a; (void) n_tok; (void) stream;
+    basalt::log::error("basalt", "dec_gdn_rec: this build targets compute capability %s, which has no block clusters",
+                       basalt::core::cuda_cc_dotted().c_str());
+    std::exit(1);
+#else
     const bool wide_dense = a.n_embd == 5120 && n_tok <= 32;
     if (n_tok < 1 || (n_tok > kDecMaxT && !wide_dense) || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 || a.h_v % a.h_k != 0 ||
         mapped_heads(a) < 1) {
@@ -666,10 +681,18 @@ void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec: %s", cudaGetErrorString(e)); std::exit(1); }
+#endif
 }
 
 void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, void* stream,
                      const SegDst* dst, size_t off_c, size_t off_hv) {
+#if DM_REC_NO_CLUSTERS
+    // dec_gdn_rec_seg_split (the split kernel per segment, then the norm) is the same bits without a cluster
+    (void) a; (void) rows; (void) state_off; (void) n_rows; (void) max_n; (void) stream; (void) dst; (void) off_c; (void) off_hv;
+    basalt::log::error("basalt", "dec_gdn_rec_seg: this build targets compute capability %s, which has no block clusters",
+                       basalt::core::cuda_cc_dotted().c_str());
+    std::exit(1);
+#else
     if (n_rows < 1 || max_n < 1 || max_n > kDecMaxT || !rows || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 ||
         a.h_v % a.h_k != 0 || a.nk != 0) {
         basalt::log::error("basalt", "dec_gdn_rec_seg: invalid arguments");
@@ -680,6 +703,7 @@ void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, 
     by_width<SegK>(a.n_embd, max_n, [&](auto k) { launch_pdl(k, grid, block, 0, s, a, rows, state_off, dst, off_c, off_hv); });
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_seg: %s", cudaGetErrorString(e)); std::exit(1); }
+#endif
 }
 
 void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream) {

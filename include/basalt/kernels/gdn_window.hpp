@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: dec_gdnf_mode below
+
 namespace basalt::kernels {
 
 constexpr int kDecMaxT = 16;   // rows supported by the general and segmented GDN window kernels
@@ -110,7 +112,15 @@ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream);
 /// The verify window's GDN block around native q8_1 + qkv/z/out projections, as run: dec_gdn_rec_split beside the z
 /// projection (z forked after the q8_1, beside qkv too), then dec_gdn_rec_norm.  Mode 1 is dec_gdn_rec after z, 2 forks
 /// z after qkv.
+///
+/// Mode 0 is the sequence without the fused recurrence: gdn_conv_l2_multi, gdn_ab_multi, gdn_step_norm_multi. It is
+/// what a build whose target has no thread-block clusters (compute capability 8.9, Ada) runs, and it is what
+/// --exp mid_ada=0 and the older engines run everywhere.  dec_gdn_rec and dec_gdn_rec_seg refuse there.
+#if BASALT_CUDA_CC >= 120
 inline constexpr int dec_gdnf_mode() { return 3; }
+#else
+inline constexpr int dec_gdnf_mode() { return 0; }
+#endif
 
 /// history <- the last 3 entries of [history | qkv_0 .. qkv_{n-1}], n = *n_keep (0 leaves it as it was).
 void gdn_conv_commit(float* history, const float* qkv, int channels, const int32_t* n_keep, void* stream);

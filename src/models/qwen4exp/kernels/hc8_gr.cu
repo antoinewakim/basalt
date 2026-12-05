@@ -9,6 +9,7 @@
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
+#include "basalt/core/cuda_cc.hpp"   // BASALT_CUDA_CC: this read has two forms, a cluster and a single CTA
 
 #include <cooperative_groups.h>
 #include <cuda_fp16.h>
@@ -86,6 +87,7 @@ __device__ __forceinline__ float warp_reduce_scatter(float (&v)[P], int lane) {
 __host__ __device__ constexpr int pow2_at_least(int x) { return x <= 1 ? 1 : 2 * pow2_at_least((x + 1) / 2); }
 __host__ __device__ constexpr int log2_of(int p) { return p <= 1 ? 0 : 1 + log2_of(p / 2); }
 
+#if BASALT_CUDA_CC >= 120
 // A cluster of MAX_HC CTAs takes DOWN_ROWS rows of [q_down; q_inject]: CTA c the columns of stream c (its dot products,
 // unscaled, and the stream's sum of squares), then CTA c finishes the rows r with r % MAX_HC == c from all the streams'
 // partials in the cluster's shared memory, scaling each stream's by its rsqrt.  So each CTA moves one stream's
@@ -194,6 +196,130 @@ __device__ void hc8_down(const Hc8Gr& p, int c, int grp) {
 template <int TT>
 __global__ void __cluster_dims__(MAX_HC, 1, 1) __launch_bounds__(DOWN_THREADS) hc8_down_kernel(Hc8Gr p) {
     hc8_down<TT>(p, blockIdx.x, blockIdx.y);
+}
+#endif  // BASALT_CUDA_CC >= 120
+
+#if BASALT_CUDA_CC < 120
+// Ada has neither clusters nor distributed shared memory, so the MAX_HC streams cannot hand their partials to each
+// other across CTAs.  One CTA a group takes every stream's columns itself and keeps all MAX_HC partials in its own
+// shared memory.  The arithmetic is the cluster form's in the same order: a stream's 4-column slices go to the same
+// threads with the same stride, the reduce-scatter and the sum over warps are the same code, and a row's sum runs
+// the streams in ascending order, so lo, inj_out and rs end up holding the same floats.  What it loses is the
+// parallelism: the group's MAX_HC CTAs became one.
+template <int TT>
+__device__ void hc8_down_ada(const Hc8Gr& p, int grp) {
+    constexpr int NW = DOWN_THREADS / 32;
+    __shared__ float red[NW][DOWN_ROWS + 1][TT];           // the rows' dot products, then the sum of squares
+    __shared__ float part[MAX_HC][DOWN_ROWS + 1][TT];      // one CTA's `part`, one per stream
+    const int D = p.n * p.hc, nrows = p.lr + p.ninj, ns = p.n / 4;
+    const int8_t* q[DOWN_ROWS];
+    const uint16_t* s[DOWN_ROWS];
+#pragma unroll
+    for (int r = 0; r < DOWN_ROWS; ++r) {
+        const int k = min(grp * DOWN_ROWS + r, nrows - 1);
+        if (k < p.lr) { q[r] = p.qd + (size_t) k * D; s[r] = p.sd + (size_t) k * p.sd_row; }
+        else { q[r] = p.qi + (size_t) (k - p.lr) * D; s[r] = p.si + (size_t) (k - p.lr) * p.si_row; }
+    }
+    const int t0 = p.t_base + (int) blockIdx.z * TT;
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    constexpr int P1 = pow2_at_least(DOWN_ROWS * TT), P2 = pow2_at_least(TT);
+    constexpr int S1 = 5 - log2_of(P1), S2 = 5 - log2_of(P2);
+    for (int c = 0; c < MAX_HC; ++c) {
+        float acc[DOWN_ROWS + 1][TT], wt[TT];
+#pragma unroll
+        for (int t = 0; t < TT; ++t) {
+            wt[t] = (p.apply && c < p.hc) ? pend_w(p, t0 + t, c) : 0.0f;
+#pragma unroll
+            for (int r = 0; r <= DOWN_ROWS; ++r) acc[r][t] = 0.0f;
+        }
+        if (c < p.hc) {
+            for (int sl = threadIdx.x; sl < ns; sl += DOWN_THREADS) {
+                const int cn = 4 * sl, col0 = c * p.n + cn, g = col0 / G8;
+                const float4 wn = *reinterpret_cast<const float4*>(p.w_norm + col0);
+                float wq[DOWN_ROWS][4];
+#pragma unroll
+                for (int r = 0; r < DOWN_ROWS; ++r) {
+                    const uint32_t w = *reinterpret_cast<const uint32_t*>(q[r] + col0);
+                    const float sc = f16f(s[r][g]);
+                    wq[r][0] = s8(w, 0) * wn.x * sc; wq[r][1] = s8(w, 1) * wn.y * sc;
+                    wq[r][2] = s8(w, 2) * wn.z * sc; wq[r][3] = s8(w, 3) * wn.w * sc;
+                }
+#pragma unroll
+                for (int t = 0; t < TT; ++t) {
+                    {
+                        float4 v = *reinterpret_cast<const float4*>(p.R[t0 + t] + col0);
+                        if (p.apply) {
+                            const float4 b = *reinterpret_cast<const float4*>(p.bo[t0 + t] + cn);
+                            v.x = fmaf(b.x, wt[t], v.x); v.y = fmaf(b.y, wt[t], v.y);
+                            v.z = fmaf(b.z, wt[t], v.z); v.w = fmaf(b.w, wt[t], v.w);
+                        }
+                        float sq = v.x * v.x;
+                        sq = fmaf(v.y, v.y, sq); sq = fmaf(v.z, v.z, sq); sq = fmaf(v.w, v.w, sq);
+                        acc[DOWN_ROWS][t] += sq;
+#pragma unroll
+                        for (int r = 0; r < DOWN_ROWS; ++r) {
+                            float d = wq[r][0] * v.x;
+                            d = fmaf(wq[r][1], v.y, d); d = fmaf(wq[r][2], v.z, d); d = fmaf(wq[r][3], v.w, d);
+                            acc[r][t] += d;
+                        }
+                    }
+                }
+            }
+        }
+        {   // the same reduce-scatters the cluster's CTA runs, into red and then into this stream's part
+            float v1[P1], v2[P2];
+#pragma unroll
+            for (int i = 0; i < P1; ++i) v1[i] = i < DOWN_ROWS * TT ? acc[i / TT][i % TT] : 0.0f;
+#pragma unroll
+            for (int i = 0; i < P2; ++i) v2[i] = i < TT ? acc[DOWN_ROWS][i] : 0.0f;
+            const float t1 = warp_reduce_scatter<P1>(v1, lane), t2 = warp_reduce_scatter<P2>(v2, lane);
+            const int i1 = lane >> S1, i2 = lane >> S2;
+            if ((lane & ((1 << S1) - 1)) == 0 && i1 < DOWN_ROWS * TT) red[warp][i1 / TT][i1 % TT] = t1;
+            if ((lane & ((1 << S2) - 1)) == 0 && i2 < TT) red[warp][DOWN_ROWS][i2] = t2;
+        }
+        __syncthreads();
+        if (threadIdx.x < (DOWN_ROWS + 1) * TT) {
+            const int r = threadIdx.x / TT, t = threadIdx.x % TT;
+            float v = 0.0f;
+            for (int w = 0; w < NW; ++w) v += red[w][r][t];
+            part[c][r][t] = v;
+        }
+        __syncthreads();   // the next stream rewrites red
+    }
+    // the cluster has CTA c finish the rows r with r % MAX_HC == c; here one CTA finishes all of them, and each
+    // row's value is its own fmaf chain over the streams, so which thread runs it does not change the bits
+    for (int i = threadIdx.x; i < DOWN_ROWS * TT; i += DOWN_THREADS) {
+        const int r = i / TT, t = i % TT, k = grp * DOWN_ROWS + r;
+        if (k >= nrows) continue;
+        float v = 0.0f;
+        for (int cc = 0; cc < p.hc; ++cc)
+            v = fmaf(rsqrtf(part[cc][DOWN_ROWS][t] / (float) p.n + p.eps), part[cc][r][t], v);
+        if (k < p.lr) {
+            const float x = v / (float) p.hc;
+            p.lo[t0 + t][k] = x / (1.0f + expf(-x));
+        } else {
+            p.inj_out[t0 + t][k - p.lr] = v;
+        }
+    }
+    for (int c = 0; c < MAX_HC; ++c)
+        if (grp == 0 && c < p.hc && threadIdx.x < TT)
+            p.rs[t0 + threadIdx.x][c] = rsqrtf(part[c][DOWN_ROWS][threadIdx.x] / (float) p.n + p.eps);
+    __syncthreads();   // the reads above are done before this CTA's shared memory goes anywhere
+}
+
+template <int TT>
+__global__ void __launch_bounds__(DOWN_THREADS) hc8_down_kernel(Hc8Gr p) {
+    hc8_down_ada<TT>(p, blockIdx.y);   // blockIdx.x is 0: the group is not split over CTAs anymore
+}
+#endif
+
+// the down launch's grid: MAX_HC CTAs a group where the cluster exists, one CTA a group below sm_90
+inline dim3 hc8_down_grid(unsigned rows, unsigned tiles) {
+#if BASALT_CUDA_CC >= 120
+    return dim3((unsigned) MAX_HC, rows, tiles);
+#else
+    return dim3(1, rows, tiles);
+#endif
 }
 
 // One warp per output column d: the hc rows c*n + d as 16-byte chunks spread over the lanes, loaded before lo is staged in
@@ -356,20 +482,20 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     const int full = n_tok / TILE, rest = n_tok % TILE;
     if (full > 0) {
         p.t_base = 0;
-        hc8_down_kernel<TILE><<<dim3((unsigned) MAX_HC, rows, (unsigned) full), DOWN_THREADS, 0, st>>>(p);
+        hc8_down_kernel<TILE><<<hc8_down_grid(rows, (unsigned) full), DOWN_THREADS, 0, st>>>(p);
         hc8_up_kernel<TILE><<<dim3(cols, 1, (unsigned) full), UP_THREADS, 0, st>>>(p);
     }
     p.t_base = full * TILE;
-    const dim3 down_grid((unsigned) MAX_HC, rows), up_grid(cols);
+    const dim3 dg = hc8_down_grid(rows, 1), up_grid(cols);
     switch (rest) {
         case 0: break;
-        case 1: hc8_down_kernel<1><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<1><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 2: hc8_down_kernel<2><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<2><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 3: hc8_down_kernel<3><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<3><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 4: hc8_down_kernel<4><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<4><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 5: hc8_down_kernel<5><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<5><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 6: hc8_down_kernel<6><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<6><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        default: hc8_down_kernel<7><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<7><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 1: hc8_down_kernel<1><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<1><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 2: hc8_down_kernel<2><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<2><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 3: hc8_down_kernel<3><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<3><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 4: hc8_down_kernel<4><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<4><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 5: hc8_down_kernel<5><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<5><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 6: hc8_down_kernel<6><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<6><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        default: hc8_down_kernel<7><<<dg, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<7><<<up_grid, UP_THREADS, 0, st>>>(p); break;
     }
     static_assert(TILE == 8, "one instantiation per token count below a tile");
     const cudaError_t e = cudaGetLastError();
