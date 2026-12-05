@@ -39,9 +39,14 @@ if errorlevel 1 (
 echo === 2/2  convert the GGUF to a .basalt pack ===
 set MMPROJ_ARG=--no-vision
 if not "%FN_MMPROJ%"=="" if exist "%FN_MMPROJ%" set MMPROJ_ARG=--mmproj "%FN_MMPROJ%"
+rem --draft-vocab wants int32 token ids, not the shipped text list: make the int32 form of data\draft-vocab\qwen4-mtp.txt
+rem with the converter's own reader, then pass it. The draft head then scores 106056 rows instead of the whole 248320.
+set DRAFT_ARG=
+if exist data\draft-vocab\qwen4-mtp.int32 set DRAFT_ARG=--draft-vocab data\draft-vocab\qwen4-mtp.int32
+if not defined DRAFT_ARG "%PY%" -c "import sys;sys.path.insert(0,'tools/convert');import convert;open('data/draft-vocab/qwen4-mtp.int32','wb').write(convert.qwen4_draft_vocab(248320))"
+if exist data\draft-vocab\qwen4-mtp.int32 set DRAFT_ARG=--draft-vocab data\draft-vocab\qwen4-mtp.int32
 "%PY%" tools\convert\convert.py --gguf "%FN_GGUF%" %MMPROJ_ARG% ^
-  --mtp-source models\hf\mtp-bf16 ^
-  --draft-vocab data\draft-vocab\qwen4-mtp.txt ^
+  --mtp-source models\hf\mtp-bf16 %DRAFT_ARG% ^
   --out %FN_PACK% --name "Qwen3.8-Flash-Next IQ3_XXS"
 if errorlevel 1 (
   echo convert failed. The reason is in the lines above; add --dry-run to see the plan without writing.

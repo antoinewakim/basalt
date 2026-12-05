@@ -4,6 +4,7 @@ pack/
 logs/
 *.log
 ada-paths.bat
+data/draft-vocab/*.int32
 *.nsys-rep
 *.ncu-rep
 __pycache__/

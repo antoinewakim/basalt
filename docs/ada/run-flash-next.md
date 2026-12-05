@@ -30,13 +30,17 @@ From a GGUF (split shards are discovered from the first one; the PLE table lives
 
 ```bat
 .venv\Scripts\python tools\convert\mtp_fetch.py fetch --out models\hf\mtp-bf16
+.venv\Scripts\python -c "import sys;sys.path.insert(0,'tools/convert');import convert;open('data/draft-vocab/qwen4-mtp.int32','wb').write(convert.qwen4_draft_vocab(248320))"
 .venv\Scripts\python tools\convert\convert.py --gguf MODEL-00001-of-00002.gguf --mmproj mmproj-BF16.gguf ^
-    --mtp-source models\hf\mtp-bf16 --draft-vocab data\draft-vocab\qwen4-mtp.txt ^
+    --mtp-source models\hf\mtp-bf16 --draft-vocab data\draft-vocab\qwen4-mtp.int32 ^
     --out models\MODEL.basalt --name "MODEL"
 ```
 
 `mtp_fetch.py fetch` is resumable (it range-reads the drafter's 31 BF16 tensors out of the checkpoint's shards and
-checks every one against SHA256), and `convert.py --dry-run` prints the plan without writing. A pack built from a
+checks every one against SHA256), and `convert.py --dry-run` prints the plan without writing. `--draft-vocab` wants
+**int32 ids**, not the text list shipped in `data\draft-vocab\qwen4-mtp.txt`: the one-liner above writes the packed
+form of it with `convert.py`'s own reader (106056 ids for a 248320-token vocabulary: the 40282 base ids, then the
+65774 added ones, in that order). Without it the draft head scores all 248320 rows per step instead. A pack built from a
 GGUF without the official tuned drafter is slower than the official file. Ready-made packs:
 [huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) -
 `Qwen3.8-FN-UD-IQ3_XXS.basalt` is 88 GB, so converting a GGUF you already have is usually the cheaper route.
