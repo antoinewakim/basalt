@@ -69,13 +69,20 @@ serving engine on this box had already prepared from the same manifest.
   "version": 2,
   "models": [
     { "model": "models/MODEL.basalt", "gpu": "0", "kv": "int8",
-      "max-context": 262144, "spec": 3, "vision": "dynamic" }
+      "max-context": 262144, "vision": "dynamic" }
   ],
-  "engine": { "expert-cache": "auto", "prefill": "auto", "resident-experts": true,
-              "vram-reserve-mib": 1536, "rope-scaling": "yarn", "rope-scale": 2 },
-  "server": { "port": 8081 }
+  "engine": { "resident-experts": true, "vram-reserve-mib": 700 },
+  "server": { "host": "127.0.0.1", "port": 8081 }
 }
 ```
+
+That is upstream's `docs/configuration/examples.md` "One GPU and RAM" shape, with the fork's own pack path and a port
+that does not collide with whatever else is serving on 8080. **Nothing else is set.** Every other key is left at the
+engine's own default on purpose, because Ada's whole story is that it takes upstream's paths rather than a special
+configuration of its own: `expert-cache` is `auto`, `prefill` is `auto`, `spec` is the model's default (8 for an MTP
+pack), `kv` is stated because `int8` halves the VRAM the experts and the sessions need on a 24 GB card, and
+`rope-scaling` stays off - YaRN is for contexts *past* the trained 262,144 and it changes short prompts' output too, so
+a pack run at its trained length does not use it.
 
 `resident-experts` is the setting that makes a 24 GB card run a model whose experts are bigger than 24 GB: what VRAM
 does not hold stays page-locked in system RAM, and `expert-cache: auto` takes what fits after the weights, the

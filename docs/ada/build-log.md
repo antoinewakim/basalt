@@ -55,10 +55,11 @@ repeating any of this. Results, with the dense_tc gate compiled in: **132 passed
 
 ## Test run 2 — the guarded run, with the pack built: 177 tests, 145 passed, 13 failed, 19 skipped
 
-`ada-verify.bat` with the card to itself (`789 MiB used of 24564`, `55.6 GiB RAM free`, `95.0 GiB commit free`), the
-pack on disk, `--exclude-from-file tools/ada-skip-tests.txt` taking 26 of the 203 `gpu`-labelled tests out.
-**93% tests passed, 13 tests failed out of 177.** `dm_table_put_parity`, `native_grouped_parity`, `hc8`'s sibling
-checks and everything that failed run 1 through the missing `bin\x64` on PATH now pass.
+`ada-verify.bat` with the card to itself (`765-789 MiB used of 24564`, `54.6-55.6 GiB RAM free`, `94.9-95.0 GiB commit
+free`), the pack on disk, `--exclude-from-file tools/ada-skip-tests.txt` taking 26 of the 203 `gpu`-labelled tests out.
+**93% tests passed, 13 tests failed out of 177 - twice, at 12:06 and again at 12:28, the same 13 both times.**
+`dm_table_put_parity`, `native_grouped_parity`, `hc8`'s sibling checks and everything that failed run 1 through the
+missing `bin\x64` on PATH now pass.
 
 | Bucket | Tests | What it means |
 | --- | --- | --- |
@@ -67,15 +68,33 @@ checks and everything that failed run 1 through the missing `bin\x64` on PATH no
 | Inkling, a different model | `inkling2_kernels_parity` (3 sub-checks), `inkling2_experts_parity` (exit `0xc0000409`, which is a trap body being launched), `inkling2_kv_int8_parity` | A gate, not rounding: something on the Inkling path still reaches a kernel this build only has as a trap. Same class as the NVFP4 grid `nv_stream_ok` now refuses |
 | To read | `ds41_vision_reserve_test` | 2.50 s, no output captured in the log |
 
-**Bench.** `basalt-bench` started the engine on the pack and the engine loaded it: `loading weights 44.0 / 44.0 GiB
-done (41 s)`, `engine ready in 45 s`, with the expected Ada fallbacks in the open - `mid_chain: device not covered
-(128 SMs, 101376 B optin smem; need 16, 101376): the unfused kernels run` and sixteen `fallback: dense_tc projection on
-native_mmvq`. Then `pp16384 (run 1): ERR verify: timed out at layer 2; device plan: ring 2 published (entries: VRAM 38,
-peer 0, CPU 22), host flag 2; its GPU waits were released but the GPU did not finish within 5 s` - the host gave the
-GPU 20 s to publish layer 2's ring, then released the spin waits and the GPU still did not end within 5 s
-(`decode/verify/execution.cpp`, `decode/verify/diagnostics.cpp`). Decode fixtures never ran: a bench with only `-p`
-runs no decode. Both are changed in the script - the bench step now passes the engine flags from
-`basalt_config.json` (`--kv int8 --spec 3 --expert-cache auto --resident-experts --vram-reserve-mib 1536 --rope-scaling
-yarn --rope-scale 2 --max-context 262144`) and runs `-t conv,struct,prose` before a `-p 2048,8192,16384` ladder, so a
-depth the card cannot finish inside the verify window shows up as the first failing depth instead of a 20 s hang.
+**The bars stay where upstream put them.** Nothing under `tests/` is loosened for this fork: `hc8_parity`'s `1e-5`
+sliced-vs-whole check, `prefill_hc_up_mix_test`'s demand for bitwise equality with the two steps, `prefill_width_test`'s
+width invariance and the frozen hashes are kept exactly as upstream wrote them and reported as failures with their
+reason. A port that edits its own tests stops being comparable with the tree it came from, and these three are the
+only place where that comparison is what is actually being measured.
+
+**Bench, twice.** `basalt-bench` started the engine on the pack and the engine loaded it: `loading weights 44.0 / 44.0
+GiB done (40-41 s)`, `engine ready in 44-45 s`, with the expected Ada fallbacks in the open - `mid_chain: device not
+covered (128 SMs, 101376 B optin smem; need 16, 101376): the unfused kernels run` (that message is `hc_fused_supported()`
+answering no for compute major 12, which is the gate, not a failure) and sixteen `fallback: dense_tc projection on
+native_mmvq`. Then, both times, the verify window stalled: `ERR verify: timed out at layer 2; device plan: ring 2
+published (entries: VRAM 38, peer 0, CPU 22), host flag 2; its GPU waits were released but the GPU did not finish within
+5 s`. The second run moved the flags around and it changed nothing - the depth went from a 16384 prefill to the smallest
+decode fixture (`conv`), the CPU-tier entries from 22 to 15, and the stall stayed exactly at layer 2. So it is not a
+long-context problem and not a depth problem: it is the decode path's second layer, and the host gave the GPU 20 s to
+publish that ring, raised every mapped flag it owns to `UINT32_MAX`, called `wait_abort_release()`, and the stream was
+still not ready 5 s later (`decode/verify/execution.cpp:283`, `decode/verify/diagnostics.cpp:55-90`). Layer 2 matters
+because of the geometry in the pack's own metadata: `full_attention_interval 4` and `attention.compress_ratios` put the
+full-attention visits at layers 3, 7, 11 ... and the PLE at layer 1, so layers 0, 1, 2 are the gated-delta-net layers -
+layer 2 is the last one the unfused GDN sequence runs before the first attention layer.
+
+**What changed because of it.** The configuration and the bench went back to upstream's defaults, since Ada's whole
+argument is that it runs Basalt's paths rather than a configuration of its own: `basalt_config.json` is the
+`docs/configuration/examples.md` "One GPU and RAM" shape (`max-context 262144`, `kv int8`, `resident-experts true`,
+`vram-reserve-mib 700`), with `expert-cache`, `prefill`, `spec` and `rope-scaling` left at the engine's defaults - YaRN
+off at the trained 262,144, `spec` the model's own 8 - and the bench step is now plain
+`basalt-bench --model PACK --logs logs/ada-verify/bench`, which sizes `--max-context 16720` itself and adds no engine
+flag. The engine log for every bench run is kept from now on: it is where a verify window is described line by line,
+and that is what the next read of this needs.
 
