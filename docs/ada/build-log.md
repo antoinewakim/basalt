@@ -53,3 +53,29 @@ repeating any of this. Results, with the dense_tc gate compiled in: **132 passed
 | Gated since this run | `native_grouped_parity`'s NVFP4 case ("unspecified launch failure"), `dense_kv_k8v5_parity`, `hc_fused_parity`, `kda_*`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`, `head_transpose_parity`, `expert_sum_parity` | NVFP4's grouped experts trap on Ada because `stream_smem_one()` only asks `cudaFuncSetAttribute` whether the kernel *exists*; it does, with a trap body, so `iq_kernels.cu` now refuses those grids below sm_90 (`nv_stream_ok`). The Blackwell-cubin tests are in `ada-verify.bat`'s skip list; the ones that print "SKIP" and exit non-zero belong there too until CMake skips them by capability |
 | Still to explain | `inkling2_kv_int8_parity` | The Inkling decode path falls back on Ada; what its int8 KV check compares against needs reading |
 
+## Test run 2 — the guarded run, with the pack built: 177 tests, 145 passed, 13 failed, 19 skipped
+
+`ada-verify.bat` with the card to itself (`789 MiB used of 24564`, `55.6 GiB RAM free`, `95.0 GiB commit free`), the
+pack on disk, `--exclude-from-file tools/ada-skip-tests.txt` taking 26 of the 203 `gpu`-labelled tests out.
+**93% tests passed, 13 tests failed out of 177.** `dm_table_put_parity`, `native_grouped_parity`, `hc8`'s sibling
+checks and everything that failed run 1 through the missing `bin\x64` on PATH now pass.
+
+| Bucket | Tests | What it means |
+| --- | --- | --- |
+| Frozen Blackwell hashes | `ds41_router_parity`, `ds41_dspark_parity`, `ds41_attn_index_parity`, `gqa_attn_parity`, `gqa_window_parity` | Ada's bits, as in run 1. These need per-capability values |
+| cuBLAS chooses per width on Ada | `hc8_parity` (the only failing line is `FAIL: row slices`: sliced vs whole `1.9e-05` against the test's `1e-5`), `prefill_hc_up_mix_test` (the fused path is not bitwise the two steps at any T tried), `prefill_width_test` (plus a `cublasGemmEx f16: cuBLAS status 13`) | `qwen4exp/prefill/gemm.cu` looks for one split-K-1 algorithm valid at every window width so a product's bits do not depend on its width; on Ada it finds none and says so - `prefill gemm: no one algorithm for a 320 x 10240 product at every window width: cublasGemmEx runs every width`. The engine's own numbers stayed inside tolerance (`vs bf16 rel 6.2e-03`, `vs the copy in double rel 1.7e-03`); what fails is the demand for bitwise equality across slicings, which the test comment admits cuBLAS is free to break |
+| Inkling, a different model | `inkling2_kernels_parity` (3 sub-checks), `inkling2_experts_parity` (exit `0xc0000409`, which is a trap body being launched), `inkling2_kv_int8_parity` | A gate, not rounding: something on the Inkling path still reaches a kernel this build only has as a trap. Same class as the NVFP4 grid `nv_stream_ok` now refuses |
+| To read | `ds41_vision_reserve_test` | 2.50 s, no output captured in the log |
+
+**Bench.** `basalt-bench` started the engine on the pack and the engine loaded it: `loading weights 44.0 / 44.0 GiB
+done (41 s)`, `engine ready in 45 s`, with the expected Ada fallbacks in the open - `mid_chain: device not covered
+(128 SMs, 101376 B optin smem; need 16, 101376): the unfused kernels run` and sixteen `fallback: dense_tc projection on
+native_mmvq`. Then `pp16384 (run 1): ERR verify: timed out at layer 2; device plan: ring 2 published (entries: VRAM 38,
+peer 0, CPU 22), host flag 2; its GPU waits were released but the GPU did not finish within 5 s` - the host gave the
+GPU 20 s to publish layer 2's ring, then released the spin waits and the GPU still did not end within 5 s
+(`decode/verify/execution.cpp`, `decode/verify/diagnostics.cpp`). Decode fixtures never ran: a bench with only `-p`
+runs no decode. Both are changed in the script - the bench step now passes the engine flags from
+`basalt_config.json` (`--kv int8 --spec 3 --expert-cache auto --resident-experts --vram-reserve-mib 1536 --rope-scaling
+yarn --rope-scale 2 --max-context 262144`) and runs `-t conv,struct,prose` before a `-p 2048,8192,16384` ladder, so a
+depth the card cannot finish inside the verify window shows up as the first failing depth instead of a 20 s hang.
+

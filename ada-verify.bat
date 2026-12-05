@@ -51,7 +51,12 @@ ctest --test-dir build-ada -L gpu --exclude-from-file "%ROOT%tools\ada-skip-test
 echo tests done (exit %ERRORLEVEL%) - %LOGS%\ctest.log
 
 echo === 4/5  bench the pack: this loads it end to end and measures it ===
-bin\basalt-bench.exe --model %FN_PACK% -p 16384,65536 -r 2 > "%LOGS%\bench.log" 2>&1
+rem The engine flags are the ones in basalt_config.json, so the bench measures the configuration the server will run
+rem and not the engine's defaults (resident experts and the expert cache decide everything on a 24 GB card). -t first:
+rem decode is the number that matters, and a bench with only -p never runs it. The prefill ladder starts small so a
+rem depth that a 4090 cannot finish inside the verify window shows up as the first failing one rather than as a hang.
+bin\basalt-bench.exe --model %FN_PACK% --kv int8 --spec 3 --expert-cache auto --resident-experts --vram-reserve-mib 1536 ^
+  --rope-scaling yarn --rope-scale 2 --max-context 262144 -t conv,struct,prose -p 2048,8192,16384 -r 1 > "%LOGS%\bench.log" 2>&1
 echo bench done (exit %ERRORLEVEL%) - %LOGS%\bench.log
 
 echo === 5/5  serving is the step you do by hand ===
