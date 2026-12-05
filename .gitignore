@@ -3,6 +3,7 @@ build*/
 pack/
 logs/
 *.log
+ada-paths.bat
 *.nsys-rep
 *.ncu-rep
 __pycache__/
