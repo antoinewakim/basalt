@@ -98,3 +98,45 @@ off at the trained 262,144, `spec` the model's own 8 - and the bench step is now
 flag. The engine log for every bench run is kept from now on: it is where a verify window is described line by line,
 and that is what the next read of this needs.
 
+## Run 3 — the same 13 failures, and the engine's own log
+
+The suite reproduced exactly (145 passed, 13 failed, 19 skipped, the same names) and the bench stalled the same way,
+`conv (run 1): ERR verify: timed out at layer 2`, this time with `logs/ada-verify/bench/engine.log` kept (538 lines).
+The load, in the engine's own words:
+
+```
+experts IQ2_XS/IQ4_NL,  layers 0-0: decode device-planned tail + grouped kernels, prefill MMQ, CPU tier dot
+experts IQ2_XXS/Q2_0,   layers 1-1: ...
+experts IQ2_XS/IQ4_NL,  layers 2-2: ...
+slots: 64 slot sessions on CUDA0 (6.94 GiB in all); 19.88 GiB free
+expert cache auto: 18.52 GiB free, 700 MiB reserved (+218 MiB draft head, +1004 MiB for what loads after) -> 7668 slots
+FileExpertSource: mapped pinned cache complement ready: resident 40.63 GiB, pinned 39.04 GiB in 40 s; registered
+  39972 MiB in 39 ranges; ... CUDA registration refused (over the pin budget)
+resident RAM mode: 40.63 GiB of experts in RAM (page-locked), 10299 in the GPU cache
+serve: RAM 6.72 GiB free          serve: 1063 MiB of VRAM free with everything loaded
+checkpoint pool: 30 checkpoints of 112.6 MiB and one for a save, 3491 MiB page-locked
+verify: captured the 1..8-token window (upload no error, sync no error)
+RAM guard: mapped experts view given back at 2990 MiB free
+serve: error: verify: timed out at layer 2 (entries: VRAM 61, peer 0, CPU 19) ...
+```
+
+**The pack is not one quant.** The engine names a format per layer: gate/up in IQ2_XXS / IQ2_XS / IQ2_S / IQ3_S, down in
+Q2_0 or IQ4_NL. `-IQ3_XXS-` in a GGUF file's name is an average bits-per-weight, not a format, and Basalt keeps what the
+GGUF stores. The 26.857 GiB of `IQ4_NL` in the `gguf` section is the PLE n-gram table; the expert section is 144
+whole-layer tensors, one per layer and projection.
+
+**The stall sits where the host RAM runs out.** 40.63 GiB of pinned experts + a 3491 MiB page-locked checkpoint pool +
+6.94 GiB of session slots against 63.1 GiB, with the load itself reporting `CUDA registration refused (over the pin
+budget)` and `RAM 6.72 GiB free` afterwards. During the first request the RAM guard gave the mapped experts view back at
+2990 MiB free, and the window timed out at the layer whose plan wanted 19 CPU-tier entries. Every flag the verifier owns
+was raised to `UINT32_MAX` and the stream still was not ready 5 s later - which is what a host-side fill that never
+arrives looks like, not a kernel parked on a flag. Two upstream tools answer it without inventing anything:
+`basalt-probe` measures the machine (GPU and link rates, host read rate, **CPU expert time per worker count**) and
+prints the values it suggests, and `--spec 0` - a documented value, drafting off - separates the multi-token verify
+graph from the plain decode path. What they report decides between the documented RAM knobs (`ram-reserve-mib`,
+`mmap-experts`, `resident-cpu-experts`) and a kernel-side cause.
+
+One oddity kept rather than smoothed over: `mtp: draft head over 106568 tokens` while the pack's `mtp/draft_vocab` holds
+106056 ids (40282 base + 65774 added, matching `draft head tiers` exactly). 106568 is 106056 + 512, and the same log
+line reports `draft head context rows: 512` - a padded row count rather than a vocabulary mismatch. Noted, not chased.
+
