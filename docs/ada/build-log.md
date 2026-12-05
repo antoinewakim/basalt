@@ -36,3 +36,18 @@ Built **1192 of 1199 targets**; **7 fail**, all of them the sm_90 block-cluster 
 Nothing has run end to end yet: no pack loaded, no `basalt-bench`, no quality gate. Compiling is step one; the
 parity tests on the card are step two, and they will be where 8.9's rounding shows up (its e4m3 `mma.sync` aligns
 products inside a 14-bit window that also holds the accumulator, so a W8A8 product needs the f16 path instead).
+
+## Test run 1 — the full GPU suite, 203 tests
+
+Run while a serving engine was live on the same card, which is what killed it. See [testing.md](testing.md) before
+repeating any of this. Results, with the dense_tc gate compiled in: **132 passed, 78 failed, 15 skipped.**
+
+| Bucket | Tests | What it means |
+| --- | --- | --- |
+| Passed on Ada | `gdn_parity`, `gdn_chunk_parity`, `gr_parity`, `dec_commit_parity`, `dec_commit_finisher`, `dec_commit_lazy`, `iq_multi_parity`, `sampler_parity`, `sampler_split_parity`, `native_grouped_parity_glue`, `mixed_gu_parity`, `shared_expert_parity`, `pair_snapshot_parity`, `qsa_prompt_attn_parity`, `qsa_topk_active_parity`, `batch_graph_memory_test`, `glm5next_*` | The parts Flash-Next actually runs - the unfused GDN sequence, the hyper-connection read, the commits, the IQ/K-quant decode rows, the sampler, QSA prompt attention - are bitwise right on 8.9 |
+| Skipped, as intended | `dense_tc_parity`, `mid_chain_parity`, `mid_chain_hold`, `mid_chain_hold_abort`, `qsa_mid_parity`, `dec_gdn_parity`, `gdn_head_split_parity`, `qwen35_moe_parity_test`, `peer_reassign_test` | Blackwell-only fast paths and the two-card tests |
+| My harness, not the port | ~24 tests exiting `0xC0000135`: `hc8_parity`, `prefill_width_test`, `prefill_mmq_kq_test`, `prefill_layout_*`, `pool/cls/hy4_encoder_parity`, `adapter_builtin_test`, `qwen35_split_test`, ... | The wrapper put the toolkit's `bin` on PATH but not `bin\x64`, where `cublas64_13.dll` and `cublasLt64_13.dll` live. Every one of these needs cuBLAS. Fixed in the wrapper |
+| Blackwell cubins launched anyway | `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`, `fp8_gemm_test`, `e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`, `gemma4_kernels_parity`, `inkling2_dflash2_parity`, `inkling2_prompt_parity`, `narrow_bf16_parity`: "no kernel image is available for execution on the device" | The `120a-real` libraries compiled, as they must, and these tests ask the card to run them. They should skip on a non-Blackwell build instead |
+| Ada rounds differently | `ds41_router_parity` (`f4ec7c76f483174c` vs frozen `3634b0999cf64e2a`), `ds41_dspark_parity` (`9c13389dbf259e5f` vs `3be9ade2c87c72d7`), `gqa_window_parity` (hash differs), `gqa_attn_parity`, `ds41_attn_index_parity` | The frozen hashes are Blackwell's bits. The two values this build produced are the same values the published 4090 ports record for the same kernels, which is a useful independent check. They need per-capability hashes |
+| Still to explain | `dm_table_put_parity` (one entry differs against a span copy), `native_grouped_parity` (dies at the NVFP4/NVFP4 case with "unspecified launch failure"), `dense_kv_k8v5_parity` ("prepare: an illegal memory access"), `inkling2_kv_int8_parity`, `kda_*` and `idx_*` (print "SKIP: no sm_120 device" and exit non-zero) | NVFP4's grouped experts trap on Ada because `stream_smem_one()` only asks `cudaFuncSetAttribute` whether the kernel *exists*; it does, with a trap body. The gate belongs at the selection. The SKIP-without-a-skip-code tests need `return 77` |
+
