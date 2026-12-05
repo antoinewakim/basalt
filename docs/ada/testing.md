@@ -29,3 +29,33 @@ the four thresholds at the top for a different box.
 
 CPU-only work - building, reading code, editing kernels, `cmake --build`, the `-L cpu` tests - never touches the card
 and needs none of this.
+
+## Running the check yourself
+
+`ada-verify.bat` is for the case where the machine's GPU normally belongs to something else and you, not the agent,
+decide when it is free. Stop the serving engine, run it, start the engine again, and read `logs\ada-verify\`:
+
+| File | What it holds |
+| --- | --- |
+| `build.log` | the sm_89 build |
+| `ctest.log` | the GPU suite, minus the tests listed below |
+| `bench.log` | `basalt-bench` on the pack: decode fixtures, 16K and 64K prefill, two repetitions |
+
+It refuses to start anything unless `tools/ada-gpu-check.ps1` says the card and the memory are free.
+
+**Excluded on purpose** (they ask an Ada card to run cubins compiled for `sm_120a`, which answers "no kernel image is
+available for execution on the device"): `kda_*`, `kpool_parity`, `idx_*`, `mla_sparse_parity`, `cell_expand_parity`,
+`head_transpose_parity`, `expert_sum_parity`, `window_gemm_parity`, `q8_wide_window_test`, `moe_ffn_parity`,
+`fp8_gemm_test`, `e4m3_producers_test`, `bf16_chunk_test`, `moe_mxfp8_test`, `fp4_dense_tma_test`, `prefill_fp4_test`,
+`narrow_bf16_parity`, `gemma4_kernels_parity`, `inkling2_dflash2_parity`, `inkling2_prompt_parity`,
+`dec_moe_parity_nvfp4`, `dense_kv_k8v5_parity`, `hc_fused_parity`.
+
+**Known failures that are expected answers rather than bugs**, until the frozen hashes carry a per-capability value:
+`ds41_router_parity` (Ada gives `f4ec7c76f483174c`, the test wants Blackwell's `3634b0999cf64e2a`),
+`ds41_dspark_parity` (`9c13389dbf259e5f` vs `3be9ade2c87c72d7`), `gqa_window_parity` and `gqa_attn_parity` (frozen
+hashes), and `prefill_mmq_mxfp4_test` (MXFP4 experts read through the integer MMQ path on Ada, so its tolerances are
+Blackwell's). Those two 4090 hashes are the same values the published Ada ports record for the same kernels, which is
+why they are treated as Ada's expected bits.
+
+**Still unexplained:** `dm_table_put_parity` (one table entry differs from a plain span copy).
+
