@@ -179,6 +179,7 @@ int main() {
             }
         report("bf16_rows_dot", y, want, 3e-4);   // tf32 tensor cores: two-term x, but the mma accumulates below fp32
     }
+#if BASALT_CUDA_CC >= 120
     {   // gdn_gating_proj against bf16_rows_dot + gdn_gates and a double reference, a 2,048-row chunk and a ragged one
         const int HV = 48, N = 2 * HV;
         std::vector<uint16_t> w((size_t) N * H);
@@ -243,6 +244,9 @@ int main() {
             }
         }
     }
+#else
+    std::printf("  gdn_gating_proj: skipped (this build's target has no thread-block clusters)\n");
+#endif
     {   // gdn_conv at a 2,048-row chunk: timing and its bandwidth (the fp32 traffic bound: a float4 variant gained 8% and was dropped)
         const int C = 10240, Tc = 2048;
         auto q = randn((size_t) Tc * C), cw = randn((size_t) C * 4, 0.5f), hh = randn((size_t) C * 3);

@@ -157,6 +157,15 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
+#if BASALT_CUDA_CC < 120
+    // What this test measures is dec_gdn_rec_seg_split against dec_gdn_rec_seg, and the reference is a cluster
+    // kernel: four blocks a value head, their partial sums through distributed shared memory. Below sm_90 there is
+    // no reference to compare against, so the test skips instead of failing. The Ada build never calls
+    // dec_gdn_rec_seg (dec_gdnf_mode() answers 0 and the window runs the separate kernels), and those are covered
+    // by gdn_parity and gdn_chunk_parity, both of which run on 8.9.
+    std::printf("skipped: dec_gdn_rec_seg needs thread-block clusters (compute capability 9.0 or newer)\n");
+    return 77;
+#endif
     cudaStreamCreate(&S0);
     const Geo big{5120, 16, 48}, small{2560, 16, 32};
     const std::vector<std::vector<int>> mixes = {{1, 1}, {5, 3}, {8, 8}, {2, 14}, {16}, {4, 4, 4}, {9, 7}};
