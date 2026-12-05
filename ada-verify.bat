@@ -36,8 +36,8 @@ echo === 2/5  pack ===
 if exist "%FN_PACK%" (
   echo pack already there: %FN_PACK%
 ) else (
-  echo no pack yet. Run ada-convert-fn.bat by itself first: it is the long step (it reads the whole GGUF), and it
-  echo needs the machine to itself. Then run ada-verify.bat again.
+  echo no pack yet. Run ada-convert-fn.bat by itself first - it is the long step, it reads the whole GGUF,
+  echo and it needs the machine to itself. Then run ada-verify.bat again.
   exit /b 1
 )
 
@@ -54,8 +54,8 @@ bin\basalt-bench.exe --model %FN_PACK% -p 16384,65536 -r 2 > "%LOGS%\bench.log" 
 echo bench done (exit %ERRORLEVEL%) - %LOGS%\bench.log
 
 echo === 5/5  serving is the step you do by hand ===
-echo to actually talk to it: ada-run-fn.bat   (it serves on the port in basalt_config.json and stays up until you
-echo close it, which is why it is not in this script). Its output is what to read next.
+echo to actually talk to it: ada-run-fn.bat - it serves on the port in basalt_config.json and stays up until you
+echo close it, which is why it is not in this script. Its output is what to read next.
 
 echo.
 echo logs: %LOGS%

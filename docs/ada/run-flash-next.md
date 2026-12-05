@@ -45,9 +45,22 @@ GGUF without the official tuned drafter is slower than the official file. Ready-
 [huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt](https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt) -
 `Qwen3.8-FN-UD-IQ3_XXS.basalt` is 88 GB, so converting a GGUF you already have is usually the cheaper route.
 
+**What this box produced.** `mtp_fetch.py fetch` (4.86 GiB, 31 tensors) then `convert.py` wrote **18 sections, 74.381 GiB in 268 s**:
+`experts` 39.966, `gguf` 30.656, `dense` 1.432, `vision/mmproj` 0.845, `hc8` 0.664, `mtp/experts` 0.659,
+`mtp/dense` 0.108, plus the tokenizers, the two index sections, `mtp/draft_vocab` and `meta`. `meta.gguf_kv` reads
+back `general.architecture qwen4exp`, 248320 tokens, `tokenizer.ggml.pre qwen35`.
+
 **A pack, not an NVFP4 pack.** On Ada the NVFP4 experts would read through the integer MMQ path with larger scratch
 buffers and different rounding than Blackwell; the IQ and K-quant formats use the same kernels upstream. Start with
 IQ3_XXS, IQ3_S, IQ4_XS or Q4_K on a 24 GB card.
+
+**What `meta.mtp.dense.tuning` says about your drafter.** A pack built from a GGUF carries `{"tuning": None}`: the
+draft layer is the checkpoint's own BF16 tensors, quantized. The packs with a self-distilled MTP layer carry a tuned
+`mtp/dense`, and `--mtp-dense FILE` is how one goes into a pack you convert yourself - the file comes out of an
+official `.basalt`, so on a machine without one the drafter stays untuned. That is the speed the header warning is
+about. The quantizing itself is reproducible: two tools working on the same fetched tensors produce identical bytes -
+the `mtp/dense` and `mtp/experts` of the pack written here match, SHA-256 for SHA-256, the drafter sections the
+serving engine on this box had already prepared from the same manifest.
 
 ## 4. `basalt_config.json`
 
